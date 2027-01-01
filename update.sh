@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Keeps one signed Flatpak repository up to date with the latest GitHub releases of several apps.
 #   update.sh                 checks now and then every $INTERVAL seconds
 #   update.sh --once          checks once
@@ -25,9 +26,11 @@ export GNUPGHOME=$DATA/gnupg
 
 log() { echo "$(date '+%F %T') $*"; }
 
+# GITHUB_TOKEN is only needed for private repositories (or more than 60 requests an hour).
 github() {
-    curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN:?Set GITHUB_TOKEN}" \
-        -H "X-GitHub-Api-Version: 2022-11-28" "$@"
+    local auth=()
+    [[ -n ${GITHUB_TOKEN:-} ]] && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    curl -fsSL "${auth[@]}" -H "X-GitHub-Api-Version: 2022-11-28" "$@"
 }
 
 setup() {

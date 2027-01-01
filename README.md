@@ -1,62 +1,115 @@
-# flatpak-repo
+# nas-flatpak-repo
 
-A signed Flatpak repository for your own apps, hosted at home. Each app's GitHub Actions
-builds a `.flatpak` file for every release; the updater here fetches new releases, signs them
-and adds them to one repository, which nginx serves. PCs add the repository once and get new
-versions through `flatpak update` or Discover.
+Your own signed Flatpak repository, on a NAS or home server, for apps you build with GitHub
+Actions. Install your apps on every PC once, then get new versions with `flatpak update` or
+Discover, just like apps from Flathub.
+
+```
+ app repo ──tag v1.2.3──▶ GitHub Actions ──▶ release with app.flatpak
+                                                     │
+                          NAS: updater ◀──checks─────┘
+                                 │  signs, adds
+                                 ▼
+                          Flatpak repository ──nginx──▶ flatpak install / update on your PCs
+```
+
+- **One repository for several apps**, signed with a key that never leaves your server.
+- **Stock images only** (Debian and nginx): nothing to build, so it also runs where compose
+  cannot build images, such as TrueNAS SCALE and Unraid.
+- **Private app repositories** work, with a read-only token.
+- **Small**: one shell script. The updater pulls releases, so the server needs no inbound access
+  from the internet.
+
+For a public or team repository with uploads from CI, look at
+[flat-manager](https://github.com/flatpak/flat-manager), which Flathub uses.
+
+## Contents
 
 - `update.sh`: the updater.
-- `compose.yaml`, `env.example`: runs it, plus nginx, with stock images only, so it also works
-  where compose cannot build images (TrueNAS, Unraid).
-- `examples/flatpak-release.yml`: the GitHub Actions workflow for an app.
+- `compose.yaml` and `env.example`: run the updater and nginx.
+- `examples/flatpak-release.yml`: a GitHub Actions workflow that builds an app's Flatpak for
+  each version tag and attaches it to a release.
 
-## Setting up the server
+## Quick start
 
-On any always-on machine with Docker or Podman, copy this folder to it, then:
+On a machine with Docker or Podman:
 
-    cp env.example .env         # fill in REPO_URL, SOURCES and GITHUB_TOKEN
+    git clone https://github.com/AVerdaasdonk/nas-flatpak-repo.git
+    cd nas-flatpak-repo
+    cp env.example .env         # fill in REPO_URL and SOURCES (see below)
     docker compose up -d
 
-`SOURCES` lists the apps as `owner/repo:file`, separated by spaces, for example
-`AVerdaasdonk/Kadenza:kadenza-x86_64.flatpak`. The token is a fine-grained GitHub token with
-read-only *Contents* access to just those repositories (public ones need no access).
+Then, on each PC:
 
-**TrueNAS SCALE:** put `update.sh` in a folder such as `/mnt/tank/apps/flatpak-repo`, then
-*Apps → Discover Apps → ⋮ → Install via YAML* with `compose.yaml`, where the `./` paths become
-that folder and the `${…}` values are filled in. Check that `update.sh` is a file there before
-starting: if the path is wrong, Docker makes an empty folder with that name and the updater fails
-with "Is a directory".
+    flatpak install --user http://nas.local:8080/com.example.MyApp.flatpakref
 
-The updater checks for new releases every hour (`INTERVAL`). Its log shows `Published` when it
-added one; otherwise it stays quiet. Everything lives in `data/`:
+## Settings
 
-- `data/gnupg`: the signing key, made on first start. **Back it up**: with a new key, every PC
-  has to add the repository again.
-- `data/repo`: the repository. nginx does not run as root, so the updater makes it readable for
-  everyone. If the log says it could not, give *everyone* read access to that folder in the NAS's
-  permission settings.
-- `data/state`: the last release seen per source.
+Set in `.env`, or under `environment:` in the compose file.
 
-To add a bundle by hand, put it in `data/` and run
-`docker compose run --rm updater --import /data/myapp-x86_64.flatpak`.
+| Setting | Default | Meaning |
+|---|---|---|
+| `REPO_URL` | (required) | The address your PCs use to reach the server, such as `http://192.168.1.10:8080/` |
+| `SOURCES` | (empty) | The apps, as `owner/repo:file`, separated by spaces, such as `AVerdaasdonk/Kadenza:kadenza-x86_64.flatpak`. The file is the one attached to the app's GitHub releases |
+| `GITHUB_TOKEN` | (empty) | Only for private repositories: a fine-grained token with read-only *Contents* access to just those repositories |
+| `REPO_NAME` | `home` | The name PCs give the repository (`flatpak remote`) |
+| `REPO_TITLE` | `Home apps` | Its title, shown in Discover and GNOME Software |
+| `INTERVAL` | `3600` | Seconds between checks for new releases |
+| `PORT` | `8080` | The port nginx listens on (compose file only) |
+
+## TrueNAS SCALE and Unraid
+
+1. Make a folder for it, such as `/mnt/tank/apps/flatpak-repo`, and copy `update.sh` into it.
+   Check that it arrived as a file: if the path in the YAML is wrong, Docker creates an empty
+   folder with that name, and the updater fails with "Is a directory".
+2. TrueNAS: *Apps → Discover Apps → ⋮ → Install via YAML*. Unraid: the *Docker Compose
+   Manager* plugin, *Add New Stack*.
+3. Paste `compose.yaml`, with the `./` paths replaced by that folder and the `${…}` values
+   filled in.
+
+## On your PCs
+
+    flatpak install --user http://nas.local:8080/com.example.MyApp.flatpakref
+
+This adds the repository as `home`, with Flathub for the runtimes, and installs the app. After
+that, other apps from it are `flatpak install --user home <app-id>`, and `flatpak update` brings
+new versions. To add only the repository:
+
+    flatpak remote-add --user --if-not-exists home http://nas.local:8080/home.flatpakrepo
+
+Everything is signed, so plain HTTP on your own network is fine: Flatpak refuses anything not
+signed with your key.
 
 ## Adding an app
 
 1. In the app's repository, copy `examples/flatpak-release.yml` to `.github/workflows/` and fill
-   in the manifest, app ID and file name. Releasing is then `git tag v1.2.3 && git push origin
-   v1.2.3`.
-2. Give the token read access to that repository.
+   in the manifest, app ID and file name at the top. A release is then
+   `git tag v1.2.3 && git push origin v1.2.3`.
+2. For a private repository, give the token read access to it.
 3. Add `owner/repo:file` to `SOURCES` and restart the updater.
 
-The server signs whatever it fetches with your key, so only add sources you trust. It reads
-GitHub releases only, and one file per source: an app for x86_64 and ARM needs two entries.
+The updater signs whatever it fetches with your key, so only add sources you trust.
 
-## On each PC
+## Running it
 
-    flatpak install --user http://nas.local:8080/com.example.MyApp.flatpakref
+- **Logs**: the updater logs when it adds and publishes a release, and when a check fails. It
+  stays quiet otherwise.
+- **`data/gnupg`** holds the signing key, made on first start. **Back it up.** With a new key,
+  every PC has to add the repository again.
+- **`data/repo`** is the repository that nginx serves. nginx does not run as root, so the updater
+  makes it readable for everyone. If the log says it could not, give *everyone* read access to
+  that folder in the NAS's permission settings.
+- **`data/state`** remembers the last release seen per source. Delete a file there to fetch that
+  release again.
+- **By hand**: put a bundle in `data/` and run
+  `docker compose run --rm updater --import /data/myapp-x86_64.flatpak`.
 
-This adds the repository as `home` (`REPO_NAME`), with Flathub for runtimes. Once it is added,
-other apps are `flatpak install --user home <app-id>`, and `flatpak update` brings new versions.
-To add only the repository:
+## Limitations
 
-    flatpak remote-add --user --if-not-exists home http://nas.local:8080/home.flatpakrepo
+- It reads GitHub releases only, and only each repository's latest release (no pre-releases).
+- One file per source: an app for x86_64 and ARM needs two entries.
+- The updater installs its tools at every start, which takes a few seconds and needs internet.
+
+## Licence
+
+GNU General Public License v3.0 or later: see [LICENSE](LICENSE).
