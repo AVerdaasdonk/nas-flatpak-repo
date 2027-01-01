@@ -1,0 +1,55 @@
+# Copy to .github/workflows/ in an app's repository and fill in the values below.
+# Pushing a version tag (v1.2.3) builds the Flatpak and attaches it to a GitHub release,
+# where the updater picks it up.
+name: Flatpak
+
+on:
+  push:
+    tags: ['v*']
+  # By hand from the Actions tab: builds, but only keeps the file as a workflow artifact.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  MANIFEST: com.example.MyApp.yml   # the Flatpak manifest
+  APP_ID: com.example.MyApp
+  BUNDLE: myapp-x86_64.flatpak      # the file name to list in SOURCES
+  BRANCH: master                    # the manifest's "branch", master if it has none
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Flatpak
+        run: |
+          sudo apt-get update
+          # Not the org.flatpak.Builder app: it needs a D-Bus session, which runners lack.
+          sudo apt-get install -y flatpak flatpak-builder
+          # Ubuntu blocks the user namespaces that Flatpak's sandbox needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Build
+        run: |
+          flatpak-builder --user --force-clean --disable-rofiles-fuse \
+              --install-deps-from=flathub --repo=repo build "$MANIFEST"
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+              repo "$BUNDLE" "$APP_ID" "$BRANCH"
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$BUNDLE" --title "$GITHUB_REF_NAME" --generate-notes
+
+      - name: Keep the file
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v5
+        with:
+          name: ${{ env.BUNDLE }}
+          path: ${{ env.BUNDLE }}
